@@ -8,7 +8,7 @@
 
 ## Submission Structure
 
-- `CSE303_Project_Report_Yilmaz_Aydilek.pdf` — Final 6-page IEEE-format academic paper (target template: AISCI 2027).
+- `CSE303_Project_Report_YusufYilmaz_SerhatAydilek.pdf` — Final 6-page IEEE-format academic paper (target template: AISCI 2027).
 - `experiments.ipynb` — Complete reproducible Jupyter Notebook containing environment checks, leakage-free preprocessing, 5-seed × 5-size experiments (100 runs), Friedman/Nemenyi statistical tests, and figure generation.
 - `data/adult_openml_v2.csv` — Adult Census Income benchmark (OpenML ID 1590, v2; 48,842 rows, 14 input features).
 - `results/` — Raw experiment logs (`raw_experiments.csv`), aggregated `Mean ± SD` summaries (`summary_100pct.csv`, `summary_scaling.csv`), environment audit (`environment_info.csv`), and Friedman/Nemenyi test outputs (`statistical_tests.csv`, `posthoc_*.csv`).
