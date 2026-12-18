@@ -1,0 +1,15 @@
+Component,Specification
+OS,Linux 7.3.1-1-cachyos
+Architecture,x86_64
+CPU Model,AMD Ryzen 5 5600H with Radeon Graphics
+Logical CPUs / Physical Cores,12 / 6
+Total RAM (GiB),14.97
+Python,3.14.9
+NumPy,2.5.5
+Pandas,3.1.2
+Scikit-Learn,1.10.0
+SciPy,1.18.1
+scikit-posthocs,0.19.0
+psutil,7.2.2
+CodeCarbon,3.3.3
+RAPL Readable (Unprivileged),False

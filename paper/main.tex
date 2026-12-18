@@ -1,0 +1,270 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{url}
+
+\graphicspath{{../figures/}}
+\setlength{\textfloatsep}{7pt plus 1.5pt minus 1.5pt}
+\setlength{\dbltextfloatsep}{7pt plus 1.5pt minus 1.5pt}
+\setlength{\abovecaptionskip}{4pt plus 1pt minus 1pt}
+
+\begin{document}
+
+\title{Time, Memory, and Energy Complexity Trade-Offs of Classical Machine Learning Classifiers on Tabular Income Prediction}
+
+\author{
+\IEEEauthorblockN{1\textsuperscript{st} Yusuf Y{\i}lmaz}
+\IEEEauthorblockA{\textit{Department of Computer Engineering} \\
+\textit{Istanbul Health and Technology University}\\
+Istanbul, T{\"u}rkiye \\
+yusufyilmaz.engineer@gmail.com}
+\and
+\IEEEauthorblockN{2\textsuperscript{nd} Serhat Aydilek}
+\IEEEauthorblockA{\textit{Department of Computer Engineering} \\
+\textit{Istanbul Health and Technology University}\\
+Istanbul, T{\"u}rkiye \\
+serhat.aydilek.dev@gmail.com}
+}
+
+\maketitle
+
+\begin{abstract}
+Evaluating machine learning (ML) classifiers solely through predictive accuracy obscures substantial disparities in runtime, working-set memory, and energy consumption. This study presents a controlled, multi-dimensional empirical complexity analysis of four algorithmically distinct classifiers---Logistic Regression (LogReg), $k$-Nearest Neighbors (KNN), Radial Basis Function Support Vector Machine (SVM-RBF), and Random Forest (RF)---on the Adult Census Income benchmark ($N = 48{,}842$, $d = 105$ encoded features). Across five stratified $80/20$ splits and five training-size fractions ($10\%$--$100\%$), we separately profile training and inference wall-clock time, working-set memory growth ($\Delta\text{RSS}$), serialized model footprint, and batched CPU energy using CodeCarbon under unified single-threaded BLAS and estimator constraints. On the full training set ($39{,}073$ samples), RF achieves the highest positive-class F1-score ($0.6732 \pm 0.0083$) while LogReg achieves the highest ROC-AUC ($0.9063 \pm 0.0047$) and the lowest total CPU energy ($1.501 \pm 0.264\text{ J}$) and model size ($1.47\text{ KB}$). Scaling training data $10\times$ increases SVM-RBF training energy by $239.5\times$ ($231.40\text{ J}$), whereas KNN exhibits a pronounced phase inversion, consuming $644.2\times$ more energy in inference ($7.503\text{ J}$) than in fitting ($0.0116\text{ J}$). Friedman tests confirm statistically significant differences across all metrics ($p < 0.01$). Overall, RF provides a $2.3\%$ relative F1-score improvement over LogReg at the expense of $8.51\times$ higher total energy, $285\times$ higher inference latency, and a $100{,}312\times$ larger model footprint, while strictly Pareto-dominating SVM-RBF in both F1-score and computational energy.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Green Machine Learning, Algorithmic Complexity, Energy Efficiency, Time--Space--Energy Trade-Off, Tabular Classification, CodeCarbon
+\end{IEEEkeywords}
+
+\section{Introduction}
+Machine learning (ML) models are routinely benchmarked and selected using predictive metrics such as accuracy, F1-score, or area under the receiver operating characteristic curve (ROC-AUC). However, as ML pipelines are increasingly deployed in resource-constrained edge environments, clinical decision support, and large-scale cloud workloads, predictive quality alone provides an incomplete characterization of deployment cost~\cite{schwartz2020green,yu2022energy,zhang2023review}. Two classifiers with nearly identical F1-scores can differ by orders of magnitude in fitting duration, inference latency, memory footprint, and electrical energy demand.
+
+The Green AI and Green Machine Learning (GML) paradigm advocates treating computational cost---spanning execution time, memory allocation, and energy consumption---as a primary evaluation dimension alongside task performance~\cite{schwartz2020green,santos2024green,iyer2026green}. While deep learning models receive considerable attention in energy-efficiency studies, tabular classification remains dominated by classical ML algorithms whose asymptotic time and space complexities differ fundamentally between training and inference~\cite{yu2022energy,santos2024green}.
+
+In this study, we conduct a reproducible, multi-dimensional experimental analysis of four classical supervised classifiers representing distinct algorithmic paradigms: Logistic Regression (parametric linear model), $k$-Nearest Neighbors (non-parametric lazy learner), Support Vector Machine with an RBF kernel (kernel margin classifier), and Random Forest (bagged decision-tree ensemble). We formulate three focused research questions:
+\begin{itemize}
+    \item \textbf{RQ1 (Scaling Behavior):} How do training and inference time, memory footprint, and CPU energy scale across $10\%$--$100\%$ of the training set, and how closely do empirical trends align with theoretical Big-$O$ bounds?
+    \item \textbf{RQ2 (Phase Asymmetry):} How do training costs versus inference costs invert across parametric, lazy instance-based, kernel, and tree-ensemble classifiers?
+    \item \textbf{RQ3 (Performance--Cost Trade-Off):} What marginal predictive gain (F1-score and ROC-AUC) is obtained per unit of additional time, memory, and energy?
+\end{itemize}
+
+The main contributions of this work are threefold:
+\begin{enumerate}
+    \item We establish a strictly fair, leakage-free experimental protocol across five stratified splits ($5\times$ repetitions) and five dataset scaling levels on the Adult Census Income dataset~\cite{kohavi1996scaling,becker1996adult}, isolating algorithmic complexity by pinning both estimator concurrency (\texttt{n\_jobs=1}) and BLAS/OpenMP libraries to a single thread.
+    \item We separately measure training and inference time, working-set memory allocation ($\Delta\text{RSS}$ via OS heap trimming), serialized model size, and batched CPU energy using CodeCarbon~\cite{courty2024codecarbon}, validating cross-model differences via Friedman and Nemenyi statistical tests.
+    \item We connect theoretical asymptotic complexity to measured scaling and Pareto trade-offs, showing how model selection shifts depending on whether training cost, inference latency, memory, or F1-score is the primary deployment constraint.
+\end{enumerate}
+
+The remainder of the paper is organized as follows. Section~\ref{sec:related} reviews related work. Section~\ref{sec:theory} presents the theoretical complexity analysis of the four models. Section~\ref{sec:methodology} details the dataset, preprocessing, hardware/software setup, and measurement protocol. Section~\ref{sec:results} reports and interprets experimental findings and limitations, and Section~\ref{sec:conclusion} concludes the study.
+
+\section{Related Work}\label{sec:related}
+Research on sustainable and energy-efficient AI spans software-level energy estimation, inference profiling, and model-compression frameworks. Schwartz et al.~\cite{schwartz2020green} formalized the distinction between accuracy-driven ``Red AI'' and efficiency-oriented ``Green AI,'' calling for computational cost reporting alongside accuracy. Garc{\'i}a-Mart{\'i}n et al.~\cite{garcia2019estimation} surveyed hardware performance counters and software estimation models for ML energy profiling, highlighting the gap between asymptotic operation counts and hardware-level power behavior.
+
+Several empirical studies have compared classical ML classifiers on tabular data. Santos et al.~\cite{santos2024green} evaluated six ML models across three UCI binary classification datasets using CodeCarbon~\cite{courty2024codecarbon} and Friedman/Miller post-hoc tests, observing that Random Forest achieved the strongest F1-score while Logistic Regression was among the most energy-efficient models. Yu et al.~\cite{yu2022energy} examined nine inference models on clinical laboratory datasets via Intel RAPL counters, demonstrating that tree ensembles outperformed deep neural networks in both AUROC and inference energy while KNN and multi-layer neural networks incurred higher power draw. Penev et al.~\cite{penev2024energy} investigated energy efficiency across heuristic search algorithms under physical computing limits, while Zhang and Li~\cite{zhang2023review} surveyed deployment constraints for AI on memory- and power-limited embedded platforms.
+
+Recent studies have further scrutinized measurement reliability and multi-metric trade-offs. Raffin and Trystram~\cite{raffin2025dissecting} and Jay et al.~\cite{jay2023experimental} analyzed software-based power meters, demonstrating when load-based models diverge from hardware RAPL counters. Akp{\i}nar et al.~\cite{akpinar2026comparative} combined batched CodeCarbon windows with paired non-parametric tests to compare divide-and-conquer algorithms, explicitly emphasizing runtime environment and CPU-load model limitations. In deep learning optimization, Iyer et al.~\cite{iyer2026green} demonstrated that optimizing energy or latency in isolation can increase runtime memory, reinforcing the necessity of joint multi-metric evaluation.
+
+Unlike prior tabular ML studies that focus primarily on fixed dataset sizes or omit memory-scaling analysis~\cite{santos2024green,yu2022energy}, our study combines (i) multi-point dataset scaling curves ($10\%$--$100\%$), (ii) strict separation of training and inference time, memory ($\Delta\text{RSS}$ and model state size), and batched energy, and (iii) explicit single-thread BLAS/OpenMP control to prevent silent multi-thread imbalance across Scikit-Learn estimators.
+
+\section{Theoretical Background and Complexity Analysis}\label{sec:theory}
+Let $n$ denote the number of training samples, $m$ the number of test samples during inference, and $d$ the dimensionality of the encoded feature matrix ($d = 105$ in our setup). Table~\ref{tab:complexity} summarizes the asymptotic training, inference, and space complexities of the four evaluated algorithms, which are detailed below.
+
+\begin{table}[!t]
+\centering
+\caption{Theoretical Time and Space Complexity ($n$: Training Samples, $m$: Test Samples, $d$: Features)}
+\label{tab:complexity}
+\renewcommand{\arraystretch}{1.15}
+\begin{tabularx}{\linewidth}{@{}lccc@{}}
+\hline
+\textbf{Model} & \textbf{Train Time} & \textbf{Infer Time} & \textbf{Model Space} \\
+\hline
+LogReg & $O(I \cdot n d)$ & $O(m d)$ & $O(d)$ \\
+KNN (brute) & $O(n d)$ (copy) & $O(m n d)$ & $O(n d)$ \\
+SVM (RBF) & $O(n_{\text{sv}} n d)$--$O(n^2 d)$ & $O(m \, n_{\text{sv}} d)$ & $O(n_{\text{sv}} d)$ \\
+Random Forest & $O(T \sqrt{d} \, n \log n)$ & $O(m T \bar{h})$ & $O(T \cdot N_{\text{nodes}})$ \\
+\hline
+\end{tabularx}
+\end{table}
+
+\subsection{Logistic Regression (LogReg)}
+Logistic Regression models the posterior class probability $P(y=1\mid\mathbf{x}) = \sigma(\mathbf{w}^\top \mathbf{x} + b)$ via the logistic sigmoid $\sigma(z) = (1 + e^{-z})^{-1}$. Using the quasi-Newton L-BFGS solver over $I$ optimization iterations, each gradient evaluation performs a matrix-vector product over $n \times d$ entries, yielding $O(I \cdot n d)$ training time. Inference evaluates a single dot product per test sample, requiring $O(m d)$ time (independent of $n$) and only $O(d)$ parameter storage.
+
+\subsection{$k$-Nearest Neighbors (KNN)}
+KNN is a non-parametric instance-based (lazy) learner that retains the training matrix rather than fitting a parametric boundary. Under brute-force Euclidean distance (\texttt{algorithm='brute'}), training performs an $O(n d)$ memory copy with negligible arithmetic work. However, inference computes pairwise distances between $m$ test queries and all $n$ stored training vectors, incurring $O(m n d)$ time and requiring $O(n d)$ persistent memory.
+
+\subsection{Support Vector Machine with RBF Kernel (SVM-RBF)}
+An RBF-kernel SVM constructs a maximum-margin separator in an implicit Hilbert space induced by $\kappa(\mathbf{x}, \mathbf{x}') = \exp(-\gamma \|\mathbf{x} - \mathbf{x}'\|_2^2)$~\cite{chang2011libsvm}. LIBSVM's Sequential Minimal Optimization (SMO) solver scales roughly between $O(n_{\text{sv}} n d)$ and $O(n^2 d)$ (approaching $O(n^3)$ on noisy, non-separable data where $n_{\text{sv}}$ grows linearly with $n$), where $n_{\text{sv}}$ is the number of support vectors. Inference evaluates kernel inner products against all support vectors in $O(m \, n_{\text{sv}} d)$ time and stores $O(n_{\text{sv}} d)$ coordinates.
+
+\subsection{Random Forest (RF)}
+Random Forest trains an ensemble of $T$ unpruned CART decision trees on bootstrap samples, evaluating a random subset of $\lfloor \sqrt{d} \rfloor$ candidate features at each split~\cite{breiman2001random}. Constructing $T$ balanced trees scales as $O(T \sqrt{d} \, n \log n)$ in expectation. Inference routes each test sample down $T$ trees of expected depth $\bar{h} = O(\log n)$, yielding $O(m T \bar{h})$ time, while model space scales with total tree node count $O(T \cdot N_{\text{nodes}})$.
+
+Importantly, Big-$O$ notation omits constant factors, memory-hierarchy locality, and runtime implementation differences: dense BLAS operations (LogReg, KNN) exhibit different cache behavior and instruction throughput than pointer-chasing tree traversals (RF) or kernel evaluations (SVM-RBF)~\cite{yu2022energy,akpinar2026comparative}.
+
+\section{Methodology and Experimental Setup}\label{sec:methodology}
+\subsection{Dataset and Leakage-Free Preprocessing}
+We evaluate all models on the Adult Census Income benchmark (OpenML ID 1590, version~2)~\cite{kohavi1996scaling,becker1996adult}, derived from 1994 US Census data. The dataset comprises $N = 48{,}842$ instances and $14$ raw input attributes ($6$ numerical, $8$ categorical), with a binary target indicating annual income $>50\text{K}$ ($11{,}687$ positives, $23.93\%$) versus $\le 50\text{K}$ ($37{,}155$ negatives, $76.07\%$). Three categorical attributes contain missing entries (\texttt{workclass}: $2{,}799$; \texttt{occupation}: $2{,}809$; \texttt{native-country}: $857$).
+
+To prevent data leakage, preprocessing is encapsulated in a Scikit-Learn~\cite{pedregosa2011scikit} \texttt{ColumnTransformer} fitted exclusively on each seed's training split: numerical features undergo median imputation and z-score standardization (\texttt{StandardScaler}), while categorical features undergo mode imputation and dense one-hot encoding (\texttt{OneHotEncoder}), yielding $d = 105$ aligned \texttt{float64} features.
+
+\subsection{Experimental Protocol and Fairness Controls}
+Each configuration is repeated across five independent stratified $80/20$ train/test splits (seeds $42$--$46$; $n_{\text{train,full}} = 39{,}073$, $n_{\text{test}} = 9{,}769$). To trace empirical scaling curves, we draw nested stratified training subsets at fractions $f \in \{0.10, 0.25, 0.50, 0.75, 1.00\}$ ($n_{\text{train}} \in \{3{,}907;\, 9{,}768;\, 19{,}536;\, 29{,}304\text{--}29{,}305;\, 39{,}073\}$) while keeping the $9{,}769$-sample test partition untouched. Across $5$ seeds $\times$ $5$ sizes $\times$ $4$ models, this yields $100$ full evaluations.
+
+To ensure fair comparison on identical hardware:
+\begin{itemize}
+    \item \textbf{Single-Thread Control:} All models execute with \texttt{n\_jobs=1} and BLAS/OpenMP thread-count environment variables (\texttt{OMP}, \texttt{OPENBLAS}, \texttt{MKL}, and \texttt{NUMEXPR\_NUM\_THREADS}) pinned to $1$ prior to library import. Without this constraint, OpenBLAS silently spawns 12 threads during LogReg L-BFGS iterations, inflating synchronization overhead and CPU power relative to single-threaded RF and LIBSVM.
+    \item \textbf{Warm-Up and Order Balancing:} An untimed warm-up pass initializes BLAS buffers before measurement, and model execution order alternates between odd and even seeds to mitigate thermal drift.
+    \item \textbf{Hyperparameters:} Standard library configurations are used without per-model tuning bias: LogReg (\texttt{solver='lbfgs'}, \texttt{max\_iter=1000}), KNN ($k=15$, \texttt{algorithm='brute'}), SVM-RBF ($C=1.0$, \texttt{cache\_size=200}, using \texttt{decision\_function} for ROC-AUC), and RF ($T=100$ trees).
+\end{itemize}
+
+\subsection{Hardware, Software, and Measurement Tools}
+Table~\ref{tab:env} lists the fixed experimental environment. Wall-clock time is measured with \texttt{time.perf\_counter()}. Working-set RAM is profiled by invoking \texttt{gc.collect()} and \texttt{libc.malloc\_trim(0)} before each phase to return freed heap arenas to the OS, then polling process RSS at $5$--$10\text{ ms}$ intervals via \texttt{psutil} to record working-set allocation growth ($\Delta\text{RSS} = \text{RSS}_{\text{peak}} - \text{RSS}_{\text{start}}$). Serialized model footprint is recorded via \texttt{pickle} byte length.
+
+Energy is tracked separately for training and inference using CodeCarbon~\cite{courty2024codecarbon} (\texttt{tracking\_mode='process'}, \texttt{gpu\_ids=[]} to exclude idle discrete GPU display draw). Because unprivileged read access to Linux RAPL powercap counters is restricted on the host system, CodeCarbon estimates CPU energy via its CPU-load TDP model (\texttt{cpu\_load}, \texttt{measure\_power\_secs=0.2}). Following~\cite{akpinar2026comparative}, operations shorter than $2.0\text{ s}$ are repeated in a batch window targeting $\ge 2.0\text{ s}$ and divided by the repetition count to obtain stable per-run estimates in Joules ($1\text{ Wh} = 3{,}600\text{ J}$).
+
+\begin{table}[!t]
+\centering
+\caption{Hardware and Software Environment}
+\label{tab:env}
+\renewcommand{\arraystretch}{1.12}
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\hline
+\textbf{Component} & \textbf{Specification} \\
+\hline
+OS / Kernel & Linux 7.3.1-1-cachyos (x86\_64) \\
+CPU & AMD Ryzen 5 5600H (6 cores / 12 threads) \\
+System RAM & 14.97 GiB \\
+Discrete GPU & NVIDIA RTX 3060 Laptop (excluded via \texttt{gpu\_ids=[]}) \\
+Python / ML & Python 3.14.9, Scikit-Learn 1.10.0, NumPy 2.5.5, Pandas 3.1.2 \\
+Profiling / Stats & CodeCarbon 3.3.3 (\texttt{cpu\_load}), psutil 7.2.2, SciPy 1.18.1, scikit-posthocs 0.19.0 \\
+\hline
+\end{tabularx}
+\end{table}
+
+\subsection{Evaluation Metrics and Statistical Testing}
+Classification quality is reported via Accuracy, positive-class Precision, Recall, F1-score ($>50\text{K}$), and ROC-AUC. All metrics are summarized as $\text{Mean} \pm \text{SD}$ over the $5$ seeds. Across the $5$ paired splits at $100\%$ data, we apply the non-parametric Friedman test~\cite{virtanen2020scipy} ($\alpha = 0.05$) followed by Nemenyi post-hoc pairwise comparisons~\cite{terpilowski2019scikit}.
+
+\section{Experimental Results and Discussion}\label{sec:results}
+\subsection{Full-Dataset Performance and Cost Summary ($100\%$ Split)}
+Table~\ref{tab:perf_time} and Table~\ref{tab:mem_energy} present the predictive performance, execution time, memory allocation, serialized footprint, and estimated CPU energy on the full training set ($n_{\text{train}} = 39{,}073$, $n_{\text{test}} = 9{,}769$).
+
+\begin{table*}[!t]
+\centering
+\caption{Predictive Performance and Execution Time on Full Dataset ($n_{\text{train}}=39{,}073$, $n_{\text{test}}=9{,}769$, Mean $\pm$ SD, $n=5$)}
+\label{tab:perf_time}
+\renewcommand{\arraystretch}{1.15}
+\begin{tabular}{lccccc}
+\hline
+\textbf{Model} & \textbf{Accuracy $\uparrow$} & \textbf{F1 ($>50\text{K}$) $\uparrow$} & \textbf{ROC-AUC $\uparrow$} & \textbf{Train Time (s) $\downarrow$} & \textbf{Infer (ms/sample) $\downarrow$} \\
+\hline
+LogReg & $0.8521 \pm 0.0044$ & $0.6579 \pm 0.0132$ & $\mathbf{0.9063 \pm 0.0047}$ & $0.398 \pm 0.085$ & $\mathbf{0.000051 \pm 0.000012}$ \\
+KNN ($k=15$) & $0.8431 \pm 0.0020$ & $0.6490 \pm 0.0061$ & $0.8906 \pm 0.0041$ & $\mathbf{0.0041 \pm 0.0008}$ & $0.2030 \pm 0.0059$ \\
+SVM (RBF) & $\mathbf{0.8582 \pm 0.0035}$ & $0.6656 \pm 0.0103$ & $0.8988 \pm 0.0058$ & $60.005 \pm 5.275$ & $0.8060 \pm 0.0316$ \\
+Random Forest & $0.8551 \pm 0.0037$ & $\mathbf{0.6732 \pm 0.0083}$ & $0.9042 \pm 0.0042$ & $3.169 \pm 0.150$ & $0.0145 \pm 0.0005$ \\
+\hline
+\end{tabular}
+\end{table*}
+
+\begin{table*}[!t]
+\centering
+\caption{Working-Set Memory Growth ($\Delta$RSS), Model Footprint, and Estimated CPU Energy on Full Dataset (Mean $\pm$ SD, $n=5$)}
+\label{tab:mem_energy}
+\renewcommand{\arraystretch}{1.15}
+\begin{tabular}{lccccc}
+\hline
+\textbf{Model} & \textbf{Train $\Delta$RSS (MB) $\downarrow$} & \textbf{Infer $\Delta$RSS (MB) $\downarrow$} & \textbf{Model Size (KB) $\downarrow$} & \textbf{Train CPU Energy (J) $\downarrow$} & \textbf{Infer CPU Energy (J) $\downarrow$} \\
+\hline
+LogReg & $1.29 \pm 0.01$ & $\mathbf{0.02 \pm 0.03}$ & $\mathbf{1.47 \pm 0.00}$ & $1.499 \pm 0.264$ & $\mathbf{0.00179 \pm 0.00050}$ \\
+KNN ($k=15$) & $\mathbf{0.01 \pm 0.00}$ & $4.12 \pm 0.59$ & $32{,}296.9 \pm 136.5$ & $\mathbf{0.0116 \pm 0.0033}$ & $7.503 \pm 0.159$ \\
+SVM (RBF) & $241.68 \pm 1.37$ & $0.61 \pm 0.02$ & $11{,}035.2 \pm 117.8$ & $231.403 \pm 21.005$ & $30.311 \pm 1.275$ \\
+Random Forest & $168.29 \pm 1.48$ & $5.73 \pm 0.50$ & $147{,}763.9 \pm 467.9$ & $12.229 \pm 0.607$ & $0.541 \pm 0.019$ \\
+\hline
+\end{tabular}
+\end{table*}
+
+Across predictive metrics, all four classifiers achieve competitive accuracy ($0.8431$--$0.8582$), whereas positive-class F1-score ($>50\text{K}$) spans $0.6490$ (KNN) to $0.6732$ (RF), and ROC-AUC spans $0.8906$ (KNN) to $0.9063$ (LogReg). In stark contrast to this narrow $0.0242$ F1 spread, computational costs span four orders of magnitude: training time varies by $14{,}500\times$ ($0.0041\text{ s}$ for KNN vs.\ $60.005\text{ s}$ for SVM-RBF), inference latency varies by $15{,}800\times$ ($0.051\,\mu\text{s}$/sample for LogReg vs.\ $806\,\mu\text{s}$/sample for SVM-RBF), and serialized model size spans $100{,}312\times$ ($1.47\text{ KB}$ for LogReg vs.\ $144.3\text{ MB}$ for RF).
+
+\subsection{Scaling Behavior Across Dataset Sizes (RQ1)}
+Fig.~\ref{fig:scaling_time} and Fig.~\ref{fig:scaling_energy_mem} trace execution time, CPU energy, and model footprint from $10\%$ ($n=3{,}907$) to $100\%$ ($n=39{,}073$) training data---a $10\times$ sample increase:
+\begin{itemize}
+    \item \textbf{SVM-RBF} exhibits pronounced superlinear training growth: fitting time rises $226.0\times$ (from $0.266\text{ s}$ to $60.005\text{ s}$) and training CPU energy rises $239.5\times$ (from $0.966\text{ J}$ to $231.40\text{ J}$), corresponding to an empirical power-law exponent near $n^{2.35}$, consistent with SMO quadratic-to-cubic complexity when $n_{\text{sv}}$ grows with $n$ ($n_{\text{sv}} = 13{,}162 \pm 88$ at $100\%$, or $33.7\%$ of training instances). Consequently, SVM-RBF inference latency and energy scale $9.39\times$ and $9.50\times$, closely tracking the $8.67\times$ growth in serialized support-vector storage ($1{,}272.6\text{ KB} \to 11{,}035.2\text{ KB}$).
+    \item \textbf{Random Forest} scales near-linearly in training time ($10.62\times$: $0.298\text{ s} \to 3.169\text{ s}$) and training energy ($11.18\times$: $1.094\text{ J} \to 12.23\text{ J}$), matching $O(n \log n)$ tree construction. Because unpruned CART trees grow deeper with larger $n$ ($\bar{h} \approx 59.2$ and $1{,}349{,}918 \pm 4{,}275$ total nodes at $100\%$), inference latency increases modestly by $1.89\times$ ($0.0077 \to 0.0145\text{ ms/sample}$) while serialized footprint grows $9.02\times$ ($16.0\text{ MB} \to 144.3\text{ MB}$).
+    \item \textbf{LogReg} exhibits $O(1)$ inference scaling: per-sample inference latency remains flat at $\approx 0.046$--$0.051\,\mu\text{s}$ ($1.12\times$ across $10\times$ data), inference energy stays at $1.53$--$1.79\text{ mJ}$ for all $9{,}769$ test instances, and model footprint remains constant at $1.47\text{ KB}$ ($106$ parameters). Training time scales $17.61\times$ ($0.0226 \to 0.398\text{ s}$) as L-BFGS requires slightly more iterations on larger splits.
+    \item \textbf{KNN} scales linearly ($10.00\times$) in stored model size ($3.15\text{ MB} \to 31.54\text{ MB}$), directly driving an $8.89\times$ increase in inference latency and an $8.94\times$ increase in inference CPU energy ($0.839\text{ J} \to 7.503\text{ J}$), confirming $O(m n d)$ brute-force prediction complexity.
+\end{itemize}
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.72\textwidth]{fig1_scaling_time.pdf}
+\caption{Training time (a) and per-sample inference latency (b) across training set sizes (Mean $\pm$ SD over 5 seeds, log-scale y-axis).}
+\label{fig:scaling_time}
+\end{figure*}
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.80\textwidth]{fig2_scaling_energy_memory.pdf}
+\caption{Estimated CPU energy during training (a), inference over $9{,}769$ test samples (b), and serialized model size (c) vs.\ training set size.}
+\label{fig:scaling_energy_mem}
+\end{figure*}
+
+\subsection{Training vs.\ Inference Asymmetry and Statistical Significance (RQ2)}
+Fig.~\ref{fig:f1_energy_split}(b) highlights a sharp structural inversion between training and inference costs. For LogReg, RF, and SVM-RBF, training dominates single-pass energy ($99.88\%$, $95.76\%$, and $88.42\%$ of total energy, respectively). Conversely, lazy-learning KNN shifts almost its entire energy budget into inference: fitting consumes only $0.0116\text{ J}$ ($\Delta\text{RSS} = 0.01\text{ MB}$), whereas a single $9{,}769$-sample evaluation consumes $7.503\text{ J}$---a \textbf{$644.2\times$ inference-to-training energy inversion} and $4{,}186\times$ higher inference energy than LogReg ($0.00179\text{ J}$).
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.72\textwidth]{fig4_f1_and_energy_split.pdf}
+\caption{F1-score scaling across dataset sizes (a) and training vs.\ inference CPU energy breakdown at $100\%$ training data (b).}
+\label{fig:f1_energy_split}
+\end{figure*}
+
+Table~\ref{tab:friedman} reports the non-parametric Friedman test across the five paired splits at $100\%$ data. All eight evaluated dimensions show statistically significant differences ($\chi^2 \ge 11.88$, $p < 0.01$). With $n=5$ blocks and $k=4$ models, Nemenyi post-hoc tests confirm significant pairwise differences in F1-score for RF vs.\ KNN ($p = 0.0173$) and SVM-RBF vs.\ KNN ($p = 0.0173$), while the $+0.0154$ F1 difference between RF and LogReg is not statistically significant ($p = 0.4559$). For ROC-AUC, both LogReg vs.\ KNN ($p = 0.0034$) and RF vs.\ KNN ($p = 0.0355$) are statistically significant. In computational cost, Nemenyi tests confirm extreme separation between KNN and SVM-RBF in training time, training energy, and training $\Delta\text{RSS}$ ($p = 0.0014$), between LogReg and SVM-RBF in inference time and energy ($p = 0.0014$), and between LogReg and RF in inference $\Delta\text{RSS}$ ($p = 0.0014$).
+
+\begin{table}[!t]
+\centering
+\caption{Friedman Test and Significant Nemenyi Post-Hoc Pairs ($100\%$ Split, $n=5$, $\alpha=0.05$)}
+\label{tab:friedman}
+\renewcommand{\arraystretch}{1.12}
+\begin{tabularx}{\linewidth}{@{}l>{\raggedleft\arraybackslash}p{0.68cm}>{\raggedleft\arraybackslash}p{0.92cm}X@{}}
+\hline
+\textbf{Metric} & \textbf{$\chi^2$} & \textbf{$p$-val} & \textbf{Significant Pairs ($p < 0.05$)} \\
+\hline
+F1-Score ($>50\text{K}$) & $11.88$ & $0.0078$ & RF vs.\ KNN ($0.017$), SVM vs.\ KNN ($0.017$) \\
+ROC-AUC & $14.04$ & $0.0029$ & LogReg vs.\ KNN ($0.003$), RF vs.\ KNN ($0.036$) \\
+Train Time / Energy & $15.00$ & $0.0018$ & KNN vs.\ SVM ($0.0014$) \\
+Infer Time / Energy & $15.00$ & $0.0018$ & LogReg vs.\ SVM ($0.0014$) \\
+Train $\Delta$RSS & $15.00$ & $0.0018$ & KNN vs.\ SVM ($0.0014$) \\
+Infer $\Delta$RSS & $15.00$ & $0.0018$ & LogReg vs.\ RF ($0.0014$) \\
+\hline
+\end{tabularx}
+\end{table}
+
+\subsection{Performance--Cost Trade-Off Analysis (RQ3)}
+Fig.~\ref{fig:tradeoff} positions each classifier in the F1-score versus computational-cost space. Two practical Pareto frontiers emerge:
+\begin{enumerate}
+    \item \textbf{Efficiency-First Frontier (LogReg):} LogReg achieves $0.6579$ F1-score and the highest ROC-AUC ($0.9063$) with only $1.501\text{ J}$ total CPU energy, $0.184\,\mu\text{J}$/sample inference energy, and $1.47\text{ KB}$ memory footprint.
+    \item \textbf{Accuracy-First Frontier (Random Forest):} Moving from LogReg to RF yields a modest $+0.0154$ absolute ($+2.3\%$ relative) gain in F1-score ($0.6732$), at the cost of $8.51\times$ more total energy ($12.77\text{ J}$), $301.9\times$ higher inference energy ($0.541\text{ J}$), $285\times$ higher inference latency ($0.0145\text{ ms/sample}$), and $100{,}312\times$ larger serialized size ($144.3\text{ MB}$).
+    \item \textbf{Pareto-Dominated Models (SVM-RBF and KNN):} SVM-RBF is dominated by RF in both F1-score ($0.6656$ vs.\ $0.6732$) and ROC-AUC ($0.8988$ vs.\ $0.9042$) while consuming $20.49\times$ more total energy ($261.71\text{ J}$ vs.\ $12.77\text{ J}$) and $55.5\times$ slower inference, offering an advantage over RF only in serialized disk size ($10.78\text{ MB}$ vs.\ $144.3\text{ MB}$). Similarly, KNN is dominated by LogReg in predictive quality, inference latency, inference energy, and model footprint, proving advantageous only when fitting time itself is strictly constrained and few predictions are needed.
+\end{enumerate}
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.72\textwidth]{fig3_tradeoff_pareto.pdf}
+\caption{Predictive performance (F1-score) vs.\ total CPU energy (a) and per-sample inference latency (b) at $100\%$ dataset size.}
+\label{fig:tradeoff}
+\end{figure*}
+
+\subsection{Limitations and Threats to Validity}
+First, because unprivileged read access to Linux RAPL counters was restricted on the host machine, CodeCarbon estimated CPU energy via its \texttt{cpu\_load} model rather than direct hardware registers; while relative comparisons under controlled single-thread CPU execution remain internally consistent, absolute Joule values depend on TDP modeling~\cite{raffin2025dissecting,akpinar2026comparative}. Second, experiments evaluated default estimator settings on a single tabular benchmark and CPU architecture; bounding RF tree depth (\texttt{max\_depth}) or tuning linear/kernel regularization could alter memory--accuracy trade-offs. Third, \texttt{psutil} $\Delta\text{RSS}$ captures process-level working-set growth rather than hardware cache misses, and Nemenyi post-hoc power at $n=5$ paired splits detects only large rank separations.
+
+\section{Conclusion and Future Work}\label{sec:conclusion}
+This study presented a multi-dimensional complexity evaluation of Logistic Regression, KNN, RBF-SVM, and Random Forest on the Adult Census Income dataset under leakage-free preprocessing and unified single-threaded execution. Our results demonstrate that predictive scores alone mask four-order-of-magnitude disparities in runtime, memory, and energy. LogReg defines the Pareto-efficient choice for latency-, memory-, and energy-constrained deployments ($0.051\,\mu\text{s}$/sample, $1.47\text{ KB}$, $1.501\text{ J}$ total, $0.9063$ ROC-AUC), whereas Random Forest achieves the top F1-score ($0.6732$) while outperforming SVM-RBF by $20.49\times$ in total energy. Conversely, KNN's $O(1)$ fitting advantage reverses into a $644.2\times$ inference energy penalty, and SVM-RBF exhibits $239.5\times$ training energy growth across a $10\times$ dataset expansion.
+
+Future work will incorporate direct hardware RAPL measurements, additional OpenML tabular benchmarks, depth-constrained tree ensembles, and gradient-boosted trees (XGBoost/LightGBM) under multi-core scaling regimes.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}
